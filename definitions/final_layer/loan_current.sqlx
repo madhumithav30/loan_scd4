@@ -1,0 +1,42 @@
+js {
+  const meta = require("/includes/loan_metadata.js");
+  const scd = meta.getTableSchema("loan_current");
+  const pk = scd.primary_key; 
+  const columns = Object.keys(scd.columns);
+}
+
+config {
+  type: "incremental",
+  schema: "loan_final",
+  uniqueKey: ["loan_id"],
+  assertions: {
+    uniqueKey: ["loan_id"],
+    nonNull: ["loan_id", "customer_id", "last_event_ts"]
+  }, 
+  bigquery: {
+    partitionBy: `DATE("last_event_date")`,
+    clusterBy: ["loan_state", "customer_id"],
+    updatePartitionFilter: `last_event_date >= timestamp_sub(current_timestamp(), interval 7 day)`
+  }
+}
+
+SELECT 
+  ${columns.map(c => {
+    if (c === 'last_event_ts') return `stg.event_ts AS last_event_ts`;
+    if (c === 'is_active') return `(event_type != 'DELETE') AS is_active`;
+    return c;
+  }).join(",\n  ")},
+
+  -- ELITE FEATURE: Staleness Detection (Business Insight)
+  TIMESTAMP_DIFF(CURRENT_TIMESTAMP(), event_ts, DAY) > 90 AS is_stale_account,
+
+  -- ELITE FEATURE: Record Fingerprint (For easy comparison/debugging)
+  FARM_FINGERPRINT(CONCAT(CAST(loan_id AS STRING), loan_state, CAST(outstanding_amount AS STRING))) AS record_hash,
+
+  CURRENT_TIMESTAMP() AS load_ts
+FROM ${ref("stg_loan_events")} as stg
+WHERE
+ batch_seq = 1
+${when(incremental(), 
+  ` AND stg.event_ts > (SELECT MAX(last_event_ts) FROM ${self()})` 
+)}

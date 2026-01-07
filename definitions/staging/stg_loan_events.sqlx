@@ -1,0 +1,66 @@
+js {
+  const meta = require("/includes/loan_metadata.js");
+  const cdcSchema = meta.getTableSchema("raw_loan_cdc");
+  const custSchema = meta.getTableSchema("customer_profile");
+  const txnSchema = meta.getTableSchema("loan_transactions");
+
+  const pk = cdcSchema.primary_key[0];
+  const custPk = custSchema.primary_key[0];
+  const txnPk = txnSchema.primary_key[0];
+
+  // SYNCED ATTRIBUTE LIST: Must match File 1 exactly
+  const attributes = Object.keys(cdcSchema.columns).filter(c => c !== pk && c !== 'event_ts' && c !== 'action_flag');
+}
+
+config {
+  type: "table",
+  schema: "loan_final",
+  description: "Semantic Silver Layer: Enriched with Profiles and Transaction Overdues"
+}
+
+WITH transaction_metrics AS (
+  SELECT 
+    ${txnPk} AS txn_loan_id,
+    SUM(CASE WHEN overdue_flag = TRUE THEN txn_amount ELSE 0 END) AS rolling_overdue_amount
+  FROM ${ref("loan_transactions")}
+  GROUP BY 1
+),
+
+semantic_join AS (
+  SELECT 
+    s.*,
+    p.risk_score,
+    COALESCE(t.rolling_overdue_amount, 0) AS overdue_amt
+  FROM ${ref("loan_cdc_enriched")} s
+  LEFT JOIN ${ref("customer_profile")} p ON s.customer_id = p.${custPk}
+  LEFT JOIN transaction_metrics t ON s.${pk} = t.txn_loan_id
+)
+
+SELECT 
+  * EXCEPT(overdue_amt),
+  overdue_amt AS rolling_overdue_amount,
+
+  TIMESTAMP_DIFF(event_ts, prev_event_ts, DAY) AS days_in_previous_state,
+  CASE
+    WHEN prev_event_ts IS NULL THEN 'NEW_RECORD'
+    WHEN prev_loan_state != loan_state THEN 'STATE_CHANGE'
+    -- If any attribute in JSON changed but state didn't
+    WHEN (${attributes.filter(col => col !== 'loan_state').map(col => `COALESCE(prev_${col} != ${col}, TRUE)`).join(" OR ")}) THEN 'ATTRIBUTE_CHANGE'
+    ELSE 'NO_CHANGE'
+  END AS change_type,
+  (${attributes.map(c => `COALESCE(prev_${c} = ${c}, FALSE)`).join(" AND ")}) AS is_no_op,
+
+  CASE
+    WHEN is_deleted_event THEN 'DELETE'
+    WHEN prev_action = 'D' AND action_flag IN ('I', 'U') THEN 'REACTIVATE'
+    WHEN event_seq = 1 THEN 'INSERT'
+    ELSE 'UPDATE'
+  END AS event_type,
+ 
+  SUM(outstanding_amount) OVER (PARTITION BY customer_id ORDER BY UNIX_SECONDS(event_ts) RANGE BETWEEN 2592000 PRECEDING AND CURRENT ROW) AS customer_30d_rolling_exposure,
+  
+  SUM(is_new_session_flag) OVER(PARTITION BY ${pk} ORDER BY event_ts) AS session_id,
+
+  CURRENT_TIMESTAMP() AS load_ts
+FROM semantic_join
+WHERE (${attributes.map(c => `COALESCE(prev_${c} = ${c}, FALSE)`).join(" AND ")}) = FALSE

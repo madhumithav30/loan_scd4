@@ -1,0 +1,78 @@
+{
+  "tables": [
+    {
+      "table_name": "raw_loan_cdc",
+      "primary_key": ["loan_id"],
+      "columns": {
+        "loan_id": "loan_id",
+        "customer_id": "customer_id",
+        "loan_state": "loan_state",
+        "risk_rating": "risk_rating",
+        "outstanding_amount": "outstanding_amount",
+        "action_flag": "action_flag",
+        "event_ts": "event_ts"
+      },
+      "partition_column": "event_date",
+      "cdc_flags": {"insert": "I", "update": "U", "delete": "D"}
+    },
+    {
+      "table_name": "customer_profile",
+      "primary_key": ["customer_id"],
+      "columns": {
+        "customer_id": "customer_id",
+        "customer_segment": "customer_segment",
+        "risk_score": "risk_score"
+      }
+    },
+    {
+      "table_name": "loan_transactions",
+      "primary_key": ["loan_id","txn_id"],
+      "columns": {
+        "loan_id": "loan_id",
+        "txn_id": "txn_id",
+        "txn_amount": "txn_amount",
+        "txn_date": "txn_date",
+        "overdue_flag": "overdue_flag"
+      }
+    },
+    {
+      "table_name": "loan_current",
+      "primary_key": ["loan_id"],
+      "columns": {
+        "loan_id": "loan_id",
+        "customer_id": "customer_id",
+        "loan_state": "loan_state",
+        "risk_rating": "risk_rating",
+        "outstanding_amount": "outstanding_amount",
+        "last_event_ts": "last_event_ts",
+        "is_active": "is_active",
+        "volatility_level": "volatility_level",
+        "rolling_overdue_amount": "rolling_overdue_amount",
+        "risk_score": "risk_score"
+      },
+      "partition_column": "last_event_date"
+    },
+    {
+      "table_name": "loan_history",
+      "primary_key": ["loan_id", "effective_start_ts"],
+      "columns": {
+        "loan_id": "loan_id",
+        "customer_id": "customer_id",
+        "loan_state": "loan_state",
+        "risk_rating": "risk_rating",
+        "outstanding_amount": "outstanding_amount",
+        "event_type": "event_type",
+        "change_type": "change_type",
+        "volatility_level": "volatility_level",
+        "is_late_arriving": "is_late_arriving",
+        "effective_start_ts": "effective_start_ts",
+        "effective_start_date": "effective_start_date",
+        "effective_end_ts": "effective_end_ts",
+        "load_ts": "load_ts",
+        "rolling_overdue_amount": "rolling_overdue_amount",
+        "risk_score": "risk_score"
+      },
+      "partition_column": "effective_start_date"
+    }
+  ]
+}

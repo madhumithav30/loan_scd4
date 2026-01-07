@@ -1,0 +1,6 @@
+    config {
+      type: "declaration",
+      database: "onyx-elevator-481414-b5",
+      schema: "loan_raw",
+      name: "loan_transactions",
+    }

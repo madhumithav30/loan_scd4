@@ -1,0 +1,57 @@
+js {
+  const meta = require("/includes/loan_metadata.js");
+  const schema1 = meta.getTableSchema("loan_history");
+  const pk = schema1.primary_key; 
+  const columns = Object.keys(schema1.columns);
+}
+
+config {
+  type: "incremental",
+  schema: "loan_final",
+  uniqueKey: ["loan_id", "effective_start_date"],
+  bigquery: {
+    partitionBy: "effective_start_date",
+    clusterBy: ["loan_id", "effective_start_date"]
+  }
+}
+
+
+WITH history_source AS (
+  SELECT 
+    *,
+    -- Version ID (Row number per business key)
+    ROW_NUMBER() OVER(PARTITION BY loan_id ORDER BY event_ts ASC) AS version_id,
+    
+    -- Transition tracking
+    LAG(loan_state) OVER(PARTITION BY loan_id ORDER BY event_ts) AS previous_state,
+    
+    -- SCD-4 Date Math
+    event_ts AS effective_start_ts,
+    DATE(event_ts) AS effective_start_date,
+    COALESCE(
+      LEAD(event_ts) OVER(PARTITION BY loan_id ORDER BY event_ts ASC), 
+      TIMESTAMP '9999-12-31 00:00:00'
+    ) AS effective_end_ts,
+    LEAD(event_ts) OVER(PARTITION BY loan_id ORDER BY event_ts) AS lead_ts
+  FROM ${ref("stg_loan_events")}
+)
+
+SELECT 
+  ${columns.map(c => {
+    // Logic to handle specific column transformations
+    if (c === 'effective_start_ts') return `effective_start_ts`;
+    if (c === 'effective_start_date') return `effective_start_date`;
+    if (c === 'effective_end_ts') return `effective_end_ts`;
+    if (c === 'load_ts') return `CURRENT_TIMESTAMP() AS load_ts`;
+    return c;
+  }).join(",\n  ")},
+
+  version_id,
+  CONCAT(COALESCE(previous_state, 'START'), ' -> ', loan_state) AS state_transition,
+  (lead_ts IS NULL) AS is_current_version
+
+FROM history_source
+
+${when(incremental(), 
+  `WHERE effective_start_ts > (SELECT MAX(effective_start_ts) FROM ${self()})` 
+)}

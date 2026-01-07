@@ -1,0 +1,58 @@
+js {
+  const meta = require("/includes/loan_metadata.js");
+  const scd = meta.getTableSchema("raw_loan_cdc");
+  const cols = scd.columns;
+  const pk = scd.primary_key[0]; 
+  const flags = scd.cdc_flags;
+
+  const dynamicSelect = Object.entries(cols).map(([alias, source]) => {
+    if (alias.includes("amount")) return `SAFE_CAST(${source} AS NUMERIC) AS ${alias}`;
+    if (alias.includes("ts")) return `CAST(${source} AS TIMESTAMP) AS ${alias}`;
+    return `${source} AS ${alias}`;
+  }).join(",\n    ");
+
+  const attributes = Object.keys(cols).filter(c => c !== pk && c !== 'event_ts' && c !== 'action_flag');
+  
+  const dynamicLags = attributes.map(c => 
+    `LAG(${c}) OVER (PARTITION BY ${pk} ORDER BY event_ts) AS prev_${c}`
+  ).join(",\n    ");
+}
+
+config {
+  type: "table",
+  schema: "loan_raw",
+  description: "Dynamic Technical Enrichment Layer"
+}
+
+WITH base AS (
+  SELECT ${dynamicSelect} FROM ${ref("loan_raw_cdc")}
+),
+
+analytical_base AS (
+  SELECT *,
+   -- Latest record in this specific batch gets 1
+    ROW_NUMBER() OVER (PARTITION BY loan_id ORDER BY event_ts DESC) AS batch_seq,
+    LAG(event_ts) OVER (PARTITION BY ${pk} ORDER BY event_ts) AS prev_event_ts,
+    LAG(action_flag) OVER (PARTITION BY ${pk} ORDER BY event_ts) AS prev_action,
+    
+    ${dynamicLags},
+    
+    ROW_NUMBER() OVER (PARTITION BY ${pk} ORDER BY event_ts) AS event_seq,
+    MAX(event_ts) OVER (PARTITION BY ${pk}) AS max_id_ts,
+        IF(TIMESTAMP_DIFF(event_ts, LAG(event_ts) OVER(PARTITION BY ${pk} ORDER BY event_ts), HOUR) > 24, 1, 0) AS is_new_session_flag,
+    AVG(outstanding_amount) OVER (PARTITION BY customer_id ORDER BY event_ts ROWS BETWEEN 5 PRECEDING AND 1 PRECEDING) AS rolling_avg,
+    STDDEV(outstanding_amount) OVER (PARTITION BY customer_id ORDER BY event_ts ROWS BETWEEN 5 PRECEDING AND 1 PRECEDING) AS rolling_std
+  FROM base
+)
+
+SELECT *,
+  CASE WHEN rolling_std > 0 THEN ABS(outstanding_amount - rolling_avg) > (3 * rolling_std) ELSE FALSE END AS is_statistical_outlier,
+  CASE
+    WHEN prev_event_ts IS NULL THEN 'INITIAL'
+    WHEN TIMESTAMP_DIFF(event_ts, prev_event_ts, HOUR) <= 1 THEN 'CRITICAL'
+    WHEN TIMESTAMP_DIFF(event_ts, prev_event_ts, DAY) <= 1 THEN 'HIGH'
+    ELSE 'STABLE'
+  END AS volatility_level,
+  action_flag = '${flags.delete}' AS is_deleted_event,
+  event_ts < max_id_ts AS is_late_arriving
+FROM analytical_base
